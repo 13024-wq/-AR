@@ -1,0 +1,1115 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Biology AR Challenge - ม.6</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Kanit:wght@300;500;700;900&display=swap" rel="stylesheet">
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+
+    <style>
+        body { font-family: 'Kanit', sans-serif; margin: 0; overflow: hidden; background-color: #111; touch-action: none; user-select: none; }
+        
+        /* Video & Canvas Layers */
+        #webcam-video { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: 1; transform: scaleX(-1); }
+        #ar-canvas { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 5; pointer-events: none; }
+        
+        /* UI Layer */
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 10; pointer-events: none; display: flex; flex-direction: column; }
+        .interactive { pointer-events: auto; }
+        .glass { background: rgba(20, 20, 40, 0.85); backdrop-filter: blur(10px); border: 1px solid rgba(255,255,255,0.2); }
+
+        /* Timer */
+        .timer-ring { width: 70px; height: 70px; border-radius: 50%; display: flex; justify-content: center; align-items: center; font-weight: bold; font-size: 28px; color: white; background: conic-gradient(#4ade80 var(--percentage), transparent 0); border: 4px solid rgba(255,255,255,0.2); box-shadow: 0 0 15px rgba(0,0,0,0.5); transition: background 0.3s;}
+        .timer-danger { background: conic-gradient(#ef4444 var(--percentage), transparent 0); animation: pulse-red 0.5s infinite alternate; }
+        @keyframes pulse-red { from { box-shadow: 0 0 10px #ef4444; transform: scale(1); } to { box-shadow: 0 0 30px #ef4444; transform: scale(1.1); } }
+
+        /* Hand Cursor */
+        #hand-cursor { position: absolute; width: 40px; height: 40px; border: 3px solid rgba(255,255,255,0.8); border-radius: 50%; transform: translate(-50%, -50%); transition: transform 0.1s; z-index: 20; box-shadow: 0 0 15px #3b82f6; pointer-events: none; }
+        .cursor-grab { transform: translate(-50%, -50%) scale(0.6) !important; background: rgba(59, 130, 246, 0.5); border-color: #60a5fa !important; }
+        .cursor-drag { border-radius: 10px 10px 50% 50% !important; background: rgba(250, 204, 21, 0.4); border-color: #facc15 !important;}
+
+        /* Screen Shake Penalty */
+        .shake-screen { animation: shake-anim 0.4s cubic-bezier(.36,.07,.19,.97) both; }
+        @keyframes shake-anim { 10%, 90% { transform: translate3d(-10px, 0, 0); } 20%, 80% { transform: translate3d(15px, 0, 0); } 30%, 50%, 70% { transform: translate3d(-20px, 0, 0); } 40%, 60% { transform: translate3d(20px, 0, 0); } }
+
+        /* Fruit Splat */
+        .fruit-splat { position: absolute; font-size: 120px; transform: scale(0) translate(-50%, -50%); animation: splat-anim 1.5s forwards ease-out; z-index: 50; filter: drop-shadow(0 10px 10px rgba(0,0,0,0.5)); pointer-events: none;}
+        @keyframes splat-anim { 
+            0% { transform: scale(0) rotate(-45deg); opacity: 1; } 
+            15% { transform: scale(1.5) rotate(20deg); opacity: 1; }
+            80% { transform: scale(1.2) rotate(10deg); opacity: 1; top: calc(var(--top) + 100px); }
+            100% { transform: scale(1) rotate(0deg); opacity: 0; top: calc(var(--top) + 300px); } 
+        }
+
+        /* Message Overlay */
+        #msg-overlay { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%) scale(0); opacity: 0; font-size: 5rem; font-weight: 900; text-align: center; text-shadow: 0 5px 15px rgba(0,0,0,0.8); z-index: 60; transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275); }
+        .show-msg { transform: translate(-50%, -50%) scale(1) !important; opacity: 1 !important; }
+        
+        /* Custom Radio Buttons */
+        input[type="radio"]:checked + label { background-color: rgba(59, 130, 246, 0.5); border-color: #3b82f6; transform: scale(1.05); }
+    </style>
+</head>
+<body>
+
+    <!-- Camera Background -->
+    <video id="webcam-video" autoplay playsinline></video>
+    
+    <!-- Three.js Canvas -->
+    <canvas id="ar-canvas"></canvas>
+
+    <!-- Hand Cursor -->
+    <div id="hand-cursor"></div>
+
+    <div id="ui-layer">
+        <!-- Top HUD -->
+        <div class="absolute top-0 left-0 w-full p-4 flex justify-between items-start z-10 pointer-events-none">
+            <!-- Left: Score & Progress -->
+            <div class="flex flex-col space-y-2">
+                <div class="glass text-white px-5 py-2 rounded-2xl text-xl font-bold shadow-lg pointer-events-auto">
+                    ⭐ คะแนน: <span id="score-text" class="text-yellow-400">0</span>
+                </div>
+                <div class="glass text-white px-4 py-1.5 rounded-xl text-md font-bold shadow-lg pointer-events-auto text-center border-t-2 border-blue-400">
+                    ข้อที่ <span id="q-counter" class="text-blue-300">1 / 10</span>
+                </div>
+            </div>
+            
+            <!-- Center: Question -->
+            <div class="glass text-white text-center px-8 py-4 rounded-3xl shadow-xl border-t-4 border-t-green-400 max-w-2xl mx-auto pointer-events-auto mt-2">
+                <h2 class="text-sm text-green-200 mb-1 uppercase tracking-wider font-bold">Biology Challenge</h2>
+                <h1 id="question-text" class="text-2xl md:text-3xl font-extrabold tracking-wide text-white drop-shadow-md">โหลดข้อมูล...</h1>
+                <p id="hint-text" class="text-sm mt-2 text-yellow-300 font-semibold bg-gray-900 bg-opacity-50 inline-block px-3 py-1 rounded-full">รอสักครู่</p>
+            </div>
+
+            <!-- Right: Continuous Timer -->
+            <div class="flex flex-col items-center pointer-events-auto">
+                <div id="timer-el" class="timer-ring glass" style="--percentage: 100%;">60</div>
+                <div id="difficulty-badge" class="mt-2 text-xs font-bold text-white bg-blue-600 px-2 py-1 rounded-md uppercase tracking-wide">MEDIUM</div>
+            </div>
+        </div>
+
+        <!-- Dynamic Message -->
+        <div id="msg-overlay">
+            <span id="msg-text"></span>
+        </div>
+
+        <!-- Confirm Button for Sequence/Matching -->
+        <button id="confirm-btn" class="hidden interactive absolute bottom-8 left-1/2 transform -translate-x-1/2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-black py-4 px-12 rounded-full shadow-[0_0_20px_rgba(59,130,246,0.8)] text-2xl transition-all z-50 border-2 border-blue-300 animate-bounce">
+            ✔️ ยืนยันคำตอบ
+        </button>
+
+        <!-- Main Menu & Game Over Screen -->
+        <div id="menu-screen" class="interactive absolute inset-0 bg-gray-900 bg-opacity-95 flex flex-col items-center justify-center z-50 overflow-y-auto py-10">
+            <div class="bg-gradient-to-b from-green-500 to-blue-600 p-1 rounded-3xl max-w-2xl w-full mx-4 shadow-2xl">
+                <div class="bg-gray-900 px-8 py-8 rounded-3xl text-center">
+                    <h1 class="text-5xl font-black text-transparent bg-clip-text bg-gradient-to-r from-green-400 to-blue-400 drop-shadow-lg mb-2">Biology AR</h1>
+                    <h2 class="text-2xl font-bold text-white mb-6">Challenge ม.6</h2>
+                    
+                    <!-- Pre-Game Settings -->
+                    <div id="game-settings">
+                        <!-- Control Mode -->
+                        <div class="bg-gray-800 p-5 rounded-2xl mb-4 text-left border border-gray-700">
+                            <h3 class="text-white mb-3 font-bold text-xl border-b border-gray-600 pb-2">🕹️ โหมดควบคุมมือ:</h3>
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                <div>
+                                    <input type="radio" id="mode-grab" name="control-mode" value="grab" class="hidden" checked>
+                                    <label for="mode-grab" class="block border-2 border-gray-600 rounded-xl p-3 text-white cursor-pointer transition-all">🤏 หยิบ/จีบนิ้ว (Grab)</label>
+                                </div>
+                                <div>
+                                    <input type="radio" id="mode-drag" name="control-mode" value="drag" class="hidden">
+                                    <label for="mode-drag" class="block border-2 border-gray-600 rounded-xl p-3 text-white cursor-pointer transition-all">👆 ชี้ลาก (Drag)</label>
+                                </div>
+                            </div>
+                            <p class="text-blue-300 text-sm mt-3 flex items-center"><span class="text-xl mr-2">☝️✌️🤟🖖</span> ข้อแบบ 4 ตัวเลือก ระบบจะใช้การชูนิ้ว 1-4 ตอบอัตโนมัติ</p>
+                        </div>
+
+                        <!-- Difficulty -->
+                        <div class="bg-gray-800 p-5 rounded-2xl mb-6 text-left border border-gray-700">
+                            <h3 class="text-white mb-3 font-bold text-xl border-b border-gray-600 pb-2">⏳ ระดับความยาก (ตอบ 10 ข้อ):</h3>
+                            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                                <div>
+                                    <input type="radio" id="diff-easy" name="diff-level" value="easy" class="hidden">
+                                    <label for="diff-easy" class="block border-2 border-gray-600 rounded-xl p-3 text-center text-white cursor-pointer transition-all">🟢 ง่าย<br><span class="text-sm text-gray-400">120 วินาที</span></label>
+                                </div>
+                                <div>
+                                    <input type="radio" id="diff-medium" name="diff-level" value="medium" class="hidden" checked>
+                                    <label for="diff-medium" class="block border-2 border-gray-600 rounded-xl p-3 text-center text-white cursor-pointer transition-all">🟡 ปานกลาง<br><span class="text-sm text-gray-400">60 วินาที</span></label>
+                                </div>
+                                <div>
+                                    <input type="radio" id="diff-hard" name="diff-level" value="hard" class="hidden">
+                                    <label for="diff-hard" class="block border-2 border-gray-600 rounded-xl p-3 text-center text-white cursor-pointer transition-all">🔴 ยาก<br><span class="text-sm text-gray-400">30 วินาที</span></label>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div id="loading-text" class="text-yellow-400 text-xl font-bold animate-pulse">กำลังเปิดกล้องและโหลด AI...</div>
+                        <button id="start-btn" class="hidden interactive bg-gradient-to-r from-green-500 to-emerald-600 hover:from-green-400 hover:to-emerald-500 text-white font-bold py-4 px-12 rounded-full text-2xl shadow-[0_0_20px_rgba(74,222,128,0.4)] transform transition hover:scale-105 w-full">
+                            เริ่มทำแบบทดสอบ
+                        </button>
+                    </div>
+
+                    <!-- Game Over Stats (Hidden Initially) -->
+                    <div id="game-over-stats" class="hidden text-center w-full">
+                        <h3 id="end-title" class="text-4xl font-black text-white mb-2">สรุปผลการเล่น</h3>
+                        <p id="evaluation-text" class="text-xl text-green-300 mb-4 font-bold"></p>
+                        
+                        <div class="bg-gray-800 p-5 rounded-2xl mb-6 border border-gray-700 relative overflow-hidden">
+                            <!-- Large Score Background -->
+                            <div class="absolute -right-10 -top-10 text-9xl opacity-5">🏆</div>
+                            
+                            <div class="flex justify-between items-center border-b border-gray-700 pb-3 mb-3">
+                                <span class="text-gray-300 text-lg">คะแนนรวม:</span>
+                                <span class="text-4xl font-black text-yellow-400"><span id="final-score">0</span><span class="text-xl text-gray-400"> / 100</span></span>
+                            </div>
+                            <div class="grid grid-cols-2 gap-y-3 gap-x-6 text-left">
+                                <div class="text-gray-400">ตอบถูก:</div><div id="stat-correct" class="text-green-400 font-bold text-right">0 ข้อ</div>
+                                <div class="text-gray-400">ตอบผิด:</div><div id="stat-wrong" class="text-red-400 font-bold text-right">0 ข้อ</div>
+                                <div class="text-gray-400">ความแม่นยำ:</div><div id="stat-acc" class="text-blue-400 font-bold text-right">0%</div>
+                                <div class="text-gray-400">เวลาที่ใช้:</div><div id="stat-time" class="text-white font-bold text-right">0 วินาที</div>
+                                <div class="text-gray-400">ระดับความยาก:</div><div id="stat-diff" class="text-purple-400 font-bold text-right">Medium</div>
+                            </div>
+                        </div>
+
+                        <div class="flex flex-col space-y-3">
+                            <button id="restart-btn" class="interactive bg-gradient-to-r from-blue-500 to-indigo-600 hover:from-blue-400 hover:to-indigo-500 text-white font-bold py-4 px-8 rounded-full text-xl shadow-lg transform transition hover:scale-105">
+                                🔄 เล่นอีกครั้ง (สุ่มโจทย์ใหม่)
+                            </button>
+                            <button id="menu-btn" class="interactive bg-gray-700 hover:bg-gray-600 text-white font-bold py-3 px-8 rounded-full text-lg transition">
+                                🏠 กลับเมนูหลัก
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        class AudioManager {
+            constructor() { this.initialized = false; }
+            async init() {
+                if (this.initialized) return;
+                await Tone.start();
+                Tone.Destination.volume.value = -5;
+                this.grabSynth = new Tone.MembraneSynth({ pitchDecay: 0.05, octaves: 2 }).toDestination();
+                this.dropSynth = new Tone.Synth({ oscillator: { type: "sine" }, envelope: { attack: 0.01, decay: 0.2, sustain: 0, release: 0.1 } }).toDestination();
+                this.tickSynth = new Tone.MetalSynth({ frequency: 200, envelope: { attack: 0.001, decay: 0.1, release: 0.01 }, harmonicity: 5.1, modulationIndex: 32, resonance: 4000, octaves: 1.5 }).toDestination();
+                this.tickSynth.volume.value = -15;
+                this.winSynth = new Tone.PolySynth(Tone.Synth, { oscillator: { type: "triangle" } }).toDestination();
+                this.loseSynth = new Tone.FMSynth({ harmonicity: 0.5, modulationIndex: 10, oscillator: { type: "sawtooth" }, envelope: { attack: 0.1, decay: 0.5, sustain: 0.1, release: 1 } }).toDestination();
+                this.meowSynth = new Tone.Synth({ oscillator: { type: "triangle" }, envelope: { attack: 0.1, decay: 0.2, sustain: 1, release: 0.5 } }).toDestination();
+                this.initialized = true;
+            }
+            playGrab() { if(this.initialized) this.grabSynth.triggerAttackRelease("C3", "32n"); }
+            playDrop() { if(this.initialized) this.dropSynth.triggerAttackRelease("G4", "16n"); }
+            playTick() { if(this.initialized) this.tickSynth.triggerAttackRelease("32n"); }
+            playWin() { 
+                if(!this.initialized) return;
+                const now = Tone.now();
+                this.winSynth.triggerAttackRelease(["C5", "E5", "G5"], "8n", now);
+                this.winSynth.triggerAttackRelease(["C5", "E5", "G5", "C6"], "2n", now + 0.15);
+            }
+            playLose() { if(this.initialized) this.loseSynth.triggerAttackRelease("C2", "2n"); }
+            playMeow() {
+                if(!this.initialized) return;
+                const now = Tone.now();
+                this.meowSynth.triggerAttack("G4", now);
+                this.meowSynth.frequency.rampTo("E5", 0.2, now);
+                this.meowSynth.frequency.rampTo("C4", 0.3, now + 0.2);
+                this.meowSynth.triggerRelease(now + 0.5);
+            }
+        }
+
+        class UIManager {
+            constructor(audioMgr) {
+                this.audio = audioMgr;
+                this.elScore = document.getElementById('score-text');
+                this.elTimer = document.getElementById('timer-el');
+                this.elDiffBadge = document.getElementById('difficulty-badge');
+                this.elQuestion = document.getElementById('question-text');
+                this.elHint = document.getElementById('hint-text');
+                this.elCounter = document.getElementById('q-counter');
+                this.elMsgOverlay = document.getElementById('msg-overlay');
+                this.elMsgText = document.getElementById('msg-text');
+                this.elMenu = document.getElementById('menu-screen');
+                this.elSettings = document.getElementById('game-settings');
+                this.elStats = document.getElementById('game-over-stats');
+                this.elBtnStart = document.getElementById('start-btn');
+                this.elLoading = document.getElementById('loading-text');
+                
+                this.timerInterval = null;
+                this.globalTimeLeft = 60;
+                this.timeLimit = 60;
+                this.onGlobalTimeUp = null;
+            }
+
+            initMenu(onStartCallback) {
+                this.elLoading.classList.add('hidden');
+                this.elBtnStart.classList.remove('hidden');
+                this.elBtnStart.onclick = () => {
+                    const mode = document.querySelector('input[name="control-mode"]:checked').value;
+                    const diff = document.querySelector('input[name="diff-level"]:checked').value;
+                    let tLimit = 60;
+                    if(diff === 'easy') tLimit = 120;
+                    if(diff === 'hard') tLimit = 30;
+                    
+                    this.elMenu.classList.add('hidden');
+                    this.elSettings.classList.add('hidden'); // Hide settings for next time
+                    onStartCallback(mode, tLimit, diff);
+                };
+
+                document.getElementById('restart-btn').onclick = () => {
+                    const mode = document.querySelector('input[name="control-mode"]:checked').value;
+                    const diff = document.querySelector('input[name="diff-level"]:checked').value;
+                    let tLimit = 60;
+                    if(diff === 'easy') tLimit = 120;
+                    if(diff === 'hard') tLimit = 30;
+                    
+                    this.elMenu.classList.add('hidden');
+                    this.elStats.classList.add('hidden');
+                    onStartCallback(mode, tLimit, diff);
+                };
+
+                document.getElementById('menu-btn').onclick = () => {
+                    this.elStats.classList.add('hidden');
+                    this.elSettings.classList.remove('hidden');
+                };
+            }
+
+            showGameOver(stats) {
+                this.elMenu.classList.remove('hidden');
+                this.elStats.classList.remove('hidden');
+                
+                document.getElementById('end-title').innerText = stats.timeOut ? "⏰ หมดเวลา!" : "🎉 จบการทดสอบ!";
+                document.getElementById('final-score').innerText = stats.score;
+                document.getElementById('stat-correct').innerText = `${stats.correct} ข้อ`;
+                document.getElementById('stat-wrong').innerText = `${stats.wrong} ข้อ`;
+                
+                const total = stats.correct + stats.wrong;
+                const acc = total > 0 ? Math.round((stats.correct / total) * 100) : 0;
+                document.getElementById('stat-acc').innerText = `${acc}%`;
+                document.getElementById('stat-time').innerText = `${stats.timeUsed} วินาที`;
+                
+                let diffText = "🟡 ปานกลาง";
+                if(stats.diff === 'easy') diffText = "🟢 ง่าย";
+                if(stats.diff === 'hard') diffText = "🔴 ยาก";
+                document.getElementById('stat-diff').innerText = diffText;
+                
+                let evalText = "";
+                if(acc >= 80) evalText = "อัจฉริยะชีววิทยา! 🧬";
+                else if(acc >= 50) evalText = "เก่งมาก พยายามอีกนิด! 🔬";
+                else evalText = "ต้องกลับไปทบทวนใหม่นะ 📚";
+                
+                document.getElementById('evaluation-text').innerText = evalText;
+            }
+
+            updateHUD(score, qIndex, qTotal, questionText, qType, diff) {
+                this.elScore.innerText = score;
+                this.elCounter.innerText = `${qIndex} / ${qTotal}`;
+                this.elQuestion.innerText = questionText;
+                
+                let diffText = "MEDIUM", bg = "bg-blue-600";
+                if(diff === 'easy') { diffText = "EASY"; bg = "bg-green-600"; }
+                if(diff === 'hard') { diffText = "HARD"; bg = "bg-red-600"; }
+                this.elDiffBadge.innerText = diffText;
+                this.elDiffBadge.className = `mt-2 text-xs font-bold text-white px-3 py-1 rounded-full uppercase tracking-wide ${bg}`;
+
+                if(qType === 'multiple_choice') this.elHint.innerText = "☝️ ชู 1-4 นิ้วค้างไว้ เพื่อตอบ";
+                else if(qType === 'sequence') this.elHint.innerText = "ลากการ์ดจัดเรียงลำดับในช่อง 1-4";
+                else this.elHint.innerText = "ลากจับคู่ความสัมพันธ์";
+            }
+
+            startGlobalTimer(duration, onTimeUpCallback) {
+                clearInterval(this.timerInterval);
+                this.timeLimit = duration;
+                this.globalTimeLeft = duration;
+                this.onGlobalTimeUp = onTimeUpCallback;
+                
+                this.elTimer.classList.remove('timer-danger');
+                this.elTimer.style.setProperty('--percentage', '100%');
+                this.elTimer.innerText = this.globalTimeLeft;
+
+                this.timerInterval = setInterval(() => {
+                    this.globalTimeLeft--;
+                    const percent = (this.globalTimeLeft / duration) * 100;
+                    
+                    this.elTimer.style.setProperty('--percentage', `${percent}%`);
+                    this.elTimer.innerText = this.globalTimeLeft;
+
+                    if (this.globalTimeLeft <= 10 && this.globalTimeLeft > 0) {
+                        this.elTimer.classList.add('timer-danger');
+                        this.audio.playTick();
+                    }
+
+                    if (this.globalTimeLeft <= 0) {
+                        this.stopTimer();
+                        this.elTimer.innerText = "0";
+                        if (this.onGlobalTimeUp) this.onGlobalTimeUp();
+                    }
+                }, 1000);
+            }
+
+            stopTimer() {
+                clearInterval(this.timerInterval);
+                this.elTimer.classList.remove('timer-danger');
+            }
+
+            showMessage(text, color, duration = 2000) {
+                this.elMsgText.innerHTML = text;
+                this.elMsgText.style.color = color;
+                this.elMsgOverlay.classList.add('show-msg');
+                setTimeout(() => this.elMsgOverlay.classList.remove('show-msg'), duration);
+            }
+
+            triggerPenalty(msg) {
+                this.showMessage(msg, "#ef4444");
+                this.audio.playLose();
+                document.body.classList.add("shake-screen");
+                setTimeout(() => document.body.classList.remove("shake-screen"), 400);
+
+                const fruits = ['❌', '⚠️', '💢'];
+                const splat = document.createElement('div');
+                splat.className = "fruit-splat";
+                splat.innerText = fruits[Math.floor(Math.random() * fruits.length)];
+                
+                const startY = 20 + Math.random() * 40;
+                splat.style.left = `${20 + Math.random() * 60}%`;
+                splat.style.top = `${startY}%`;
+                splat.style.setProperty('--top', `${startY}vh`);
+                
+                document.body.appendChild(splat);
+                setTimeout(() => splat.remove(), 1500);
+            }
+        }
+
+        class QuestionDatabase {
+            constructor() {
+                // เน้นที่ระบบ 4 ตัวเลือก ลากวาง
+                this.questions = [
+                    // Sequence (4 items)
+                    { type: 'sequence', question: "เรียงลำดับกระบวนการ Central Dogma", items: ["DNA", "Transcription", "mRNA", "Translation"] },
+                    { type: 'sequence', question: "เรียงลำดับระยะการแบ่งเซลล์แบบ Mitosis", items: ["Prophase", "Metaphase", "Anaphase", "Telophase"] },
+                    { type: 'sequence', question: "เรียงลำดับวิวัฒนาการมนุษย์", items: ["Australopithecus", "Homo habilis", "Homo erectus", "Homo sapiens"] },
+                    { type: 'sequence', question: "เรียงลำดับห่วงโซ่อาหาร", items: ["พืช (ผู้ผลิต)", "ตั๊กแตน", "กบ", "งู"] },
+                    { type: 'sequence', question: "เรียงลำดับทางเดินอาหารมนุษย์", items: ["ปาก", "หลอดอาหาร", "กระเพาะอาหาร", "ลำไส้เล็ก"] },
+                    // Matching (4 pairs) - เปลี่ยนโจทย์ปรนัยมาเป็นจับคู่ทั้งหมด
+                    { type: 'matching', question: "จับคู่ออร์แกเนลล์กับหน้าที่", pairs: [ { key: "Mitochondria", value: "สร้างพลังงาน" }, { key: "Ribosome", value: "สร้างโปรตีน" }, { key: "Nucleus", value: "ควบคุมเซลล์" }, { key: "Chloroplast", value: "สังเคราะห์แสง" } ] },
+                    { type: 'matching', question: "จับคู่ฮอร์โมนกับแหล่งสร้าง", pairs: [ { key: "Insulin", value: "ตับอ่อน" }, { key: "Adrenaline", value: "ต่อมหมวกไต" }, { key: "Melatonin", value: "ต่อมไพเนียล" }, { key: "Thyroxine", value: "ต่อมไทรอยด์" } ] },
+                    { type: 'matching', question: "จับคู่เซลล์เม็ดเลือดขาว", pairs: [ { key: "B Cell", value: "สร้าง Antibody" }, { key: "T Cell", value: "ทำลายเซลล์" }, { key: "Macrophage", value: "กินสิ่งแปลกปลอม" }, { key: "Eosinophil", value: "ต้านพยาธิ" } ] },
+                    { type: 'matching', question: "จับคู่ระบบอวัยวะกับหน้าที่หลัก", pairs: [ { key: "Respiratory", value: "แลกเปลี่ยนก๊าซ" }, { key: "Digestive", value: "ย่อยอาหาร" }, { key: "Circulatory", value: "ลำเลียงสาร" }, { key: "Nervous", value: "สั่งการ" } ] },
+                    { type: 'matching', question: "จับคู่ชนิดของสารชีวโมเลกุล", pairs: [ { key: "คาร์โบไฮเดรต", value: "น้ำตาล" }, { key: "โปรตีน", value: "กรดอะมิโน" }, { key: "ลิพิด", value: "กรดไขมัน" }, { key: "กรดนิวคลีอิก", value: "นิวคลีโอไทด์" } ] }
+                ];
+            }
+
+            getRandomQuestions(count = 10) {
+                const shuffled = [...this.questions].sort(() => 0.5 - Math.random());
+                return shuffled.slice(0, count);
+            }
+        }
+
+        class HandTracker {
+            constructor(videoEl) {
+                this.video = videoEl;
+                this.cursor = document.getElementById('hand-cursor');
+                this.onHandUpdate = null; 
+                this.mode = 'grab'; 
+                this.cursorPos = { x: 0.5, y: 0.5, active: false, fingers: 0 };
+                this.smoothedX = 0.5;
+                this.smoothedY = 0.5;
+                this.fingerHistory = []; 
+            }
+
+            async init() {
+                const hands = new Hands({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}` });
+                hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.7, minTrackingConfidence: 0.7 });
+                hands.onResults((results) => this.process(results));
+
+                const camera = new Camera(this.video, { onFrame: async () => { await hands.send({ image: this.video }); }, width: 640, height: 480 });
+                await camera.start();
+                this.animateCursor();
+            }
+
+            setMode(mode) {
+                this.mode = mode;
+                this.cursor.className = '';
+                if(mode === 'drag') this.cursor.classList.add('cursor-drag');
+            }
+
+            process(results) {
+                if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                    const lm = results.multiHandLandmarks[0];
+                    const indexTip = lm[8];
+                    const mirrorX = 1 - indexTip.x;
+
+                    let upFingers = 0;
+                    if (lm[8].y < lm[6].y) upFingers++;  
+                    if (lm[12].y < lm[10].y) upFingers++; 
+                    if (lm[16].y < lm[14].y) upFingers++; 
+                    if (lm[20].y < lm[18].y) upFingers++; 
+
+                    this.fingerHistory.push(upFingers);
+                    if(this.fingerHistory.length > 8) this.fingerHistory.shift();
+                    
+                    let counts = {}, modeFingers = 0, maxCount = 0;
+                    for(let v of this.fingerHistory) {
+                        counts[v] = (counts[v] || 0) + 1;
+                        if(counts[v] > maxCount) { maxCount = counts[v]; modeFingers = v; }
+                    }
+
+                    let isActive = false;
+                    let cursorX = mirrorX;
+                    let cursorY = indexTip.y;
+
+                    if (this.mode === 'grab') {
+                        const thumbTip = lm[4];
+                        const pinchDist = Math.sqrt(Math.pow(thumbTip.x - indexTip.x, 2) + Math.pow(thumbTip.y - indexTip.y, 2));
+                        cursorX = 1 - ((thumbTip.x + indexTip.x) / 2);
+                        cursorY = (thumbTip.y + indexTip.y) / 2;
+                        isActive = pinchDist < 0.05;
+                    } else if (this.mode === 'drag') {
+                        const indexPip = lm[6];
+                        isActive = indexTip.y < indexPip.y;
+                    }
+
+                    this.cursorPos = { x: cursorX, y: cursorY, active: isActive, fingers: modeFingers };
+                    if (this.onHandUpdate) this.onHandUpdate(this.cursorPos);
+                } else {
+                    this.fingerHistory = [];
+                    this.cursorPos.fingers = 0;
+                    this.cursorPos.active = false;
+                    if (this.onHandUpdate) this.onHandUpdate(this.cursorPos);
+                }
+            }
+
+            animateCursor() {
+                this.smoothedX += (this.cursorPos.x - this.smoothedX) * 0.3;
+                this.smoothedY += (this.cursorPos.y - this.smoothedY) * 0.3;
+                this.cursor.style.left = `${this.smoothedX * 100}vw`;
+                this.cursor.style.top = `${this.smoothedY * 100}vh`;
+
+                if (this.mode === 'grab') {
+                    if (this.cursorPos.active) this.cursor.classList.add('cursor-grab');
+                    else this.cursor.classList.remove('cursor-grab');
+                }
+                requestAnimationFrame(() => this.animateCursor());
+            }
+        }
+
+        class ARScene {
+            constructor(canvas) {
+                this.scene = new THREE.Scene();
+                this.camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 100);
+                this.renderer = new THREE.WebGLRenderer({ canvas: canvas, alpha: true, antialias: true });
+                this.renderer.setSize(window.innerWidth, window.innerHeight);
+                this.camera.position.z = 6;
+
+                const ambient = new THREE.AmbientLight(0xffffff, 0.6);
+                const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+                dirLight.position.set(0, 10, 5);
+                dirLight.castShadow = true;
+                this.scene.add(ambient, dirLight);
+
+                this.cards = [];
+                this.slots = [];
+                this.draggedCard = null;
+                this.raycaster = new THREE.Raycaster();
+                this.particles = [];
+                this.catGroup = null;
+                this.currentQType = ''; 
+                this.prevActive = false; 
+
+                this.buildCat();
+                window.addEventListener('resize', () => this.onResize());
+                this.animate();
+            }
+
+            createCardTexture(text, colorStr, isSlot = false, cWidth = 320, cHeight = 160) {
+                const canvas = document.createElement('canvas');
+                canvas.width = cWidth; canvas.height = cHeight;
+                const ctx = canvas.getContext('2d');
+                
+                ctx.fillStyle = colorStr;
+                if(isSlot) {
+                    ctx.globalAlpha = 0.3;
+                    ctx.beginPath(); ctx.roundRect(0,0,cWidth,cHeight,15); ctx.fill();
+                    ctx.globalAlpha = 1.0;
+                    ctx.strokeStyle = '#ffffff';
+                    ctx.lineWidth = 4;
+                    ctx.setLineDash([15, 10]);
+                    ctx.beginPath(); ctx.roundRect(4,4,cWidth-8,cHeight-8,15); ctx.stroke();
+                } else {
+                    ctx.beginPath(); ctx.roundRect(0,0,cWidth,cHeight, 20); ctx.fill();
+                    ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+                    ctx.lineWidth = 6;
+                    ctx.beginPath(); ctx.roundRect(5,5,cWidth-10,cHeight-10, 15); ctx.stroke();
+                }
+                
+                ctx.fillStyle = 'white';
+                ctx.font = 'bold 36px Kanit';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                
+                // คำนวณขนาดตัวอักษรให้พอดีกับช่อง ไม่ล้น
+                let fontSize = 36;
+                while(ctx.measureText(text).width > cWidth-40 && fontSize > 18) {
+                    fontSize -= 2; ctx.font = `bold ${fontSize}px Kanit`;
+                }
+                ctx.fillText(text, cWidth/2, cHeight/2);
+                return new THREE.CanvasTexture(canvas);
+            }
+
+            setupLevel(questionObj) {
+                this.clearScene();
+                this.currentQType = questionObj.type;
+                const colors = ['#f43f5e', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '#0ea5e9'];
+
+                // กำหนดตำแหน่ง X ของทั้ง 4 ช่อง (เรียงแนวนอน ซ้ายไปขวา)
+                const slotXPositions = [-3.3, -1.1, 1.1, 3.3];
+                const slotY = 0.2; // กึ่งกลางหน้าจอ
+
+                // สร้างช่องคำตอบ (Slots)
+                for(let i=0; i<4; i++) {
+                    const texSlot = this.createCardTexture(`วางที่นี่`, '#000000', true);
+                    const matSlot = new THREE.MeshBasicMaterial({ map: texSlot, transparent: true });
+                    const meshSlot = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 1.2), matSlot);
+                    meshSlot.position.set(slotXPositions[i], slotY, 0);
+
+                    if (questionObj.type === 'sequence') {
+                        meshSlot.userData = { isSlot: true, expectedVal: questionObj.items[i], filledCard: null, isLocked: false };
+                        
+                        // Add Arrows between sequence slots
+                        if(i < 3) {
+                            const texArrow = this.createCardTexture('→', 'transparent', false, 80, 80);
+                            const matArrow = new THREE.MeshBasicMaterial({ map: texArrow, transparent: true });
+                            const meshArrow = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.8), matArrow);
+                            meshArrow.position.set(slotXPositions[i] + 1.1, slotY, 0);
+                            this.scene.add(meshArrow);
+                            this.slots.push(meshArrow);
+                        }
+                    } else if (questionObj.type === 'matching') {
+                        meshSlot.userData = { isSlot: true, expectedVal: questionObj.pairs[i].value, filledCard: null, isLocked: false };
+                        
+                        // สร้างการ์ดหัวข้อ (คำถามที่จะจับคู่) ไว้ด้านบนช่องคำตอบ
+                        const texKey = this.createCardTexture(questionObj.pairs[i].key, '#2563eb', false, 320, 100);
+                        const meshKey = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 0.8), new THREE.MeshBasicMaterial({ map: texKey }));
+                        meshKey.position.set(slotXPositions[i], slotY + 1.3, 0);
+                        this.scene.add(meshKey);
+                        this.slots.push(meshKey);
+                    }
+                    
+                    this.scene.add(meshSlot);
+                    this.slots.push(meshSlot);
+                }
+
+                // สร้างการ์ดตัวเลือก 4 ใบ วางเรียงด้านล่างหน้าจอ
+                let itemsToSpawn = questionObj.type === 'sequence' ? questionObj.items : questionObj.pairs.map(p => p.value);
+                const shuffledItems = [...itemsToSpawn].sort(() => Math.random() - 0.5);
+                
+                shuffledItems.forEach((val, i) => {
+                    let px = slotXPositions[i]; // วางตำแหน่ง X ให้ตรงกับช่องด้านบนพอดีเพื่อความสมมาตร
+                    let py = -1.9; // ด้านล่างสุดของจอ
+                    this.spawnCard(val, colors[i%colors.length], px, py, true);
+                });
+            }
+
+            spawnCard(value, color, px, py, isDraggable) {
+                const tex = this.createCardTexture(value, color);
+                const geo = new THREE.BoxGeometry(2.1, 1.2, 0.2); // ขยายขนาดการ์ดให้จับง่าย
+                const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.2 });
+                const mesh = new THREE.Mesh(geo, mat);
+                mesh.position.set(px, py, 0);
+                mesh.userData = { 
+                    value: value, 
+                    isDraggable: isDraggable, 
+                    originalPos: new THREE.Vector3(px, py, 0), 
+                    targetPos: new THREE.Vector3(px, py, 0),
+                    currentSlot: null // เพิ่มตัวแปรเก็บสถานะว่าอยู่ช่องไหน
+                };
+                this.scene.add(mesh);
+                this.cards.push(mesh);
+            }
+
+            updateProgressBar(choiceIdx, progress) {
+                this.cards.forEach(c => {
+                    if (c.userData.isOption) {
+                        if (c.userData.index === choiceIdx) c.userData.progressBar.scale.x = Math.min(1.0, progress);
+                        else c.userData.progressBar.scale.x = 0;
+                    }
+                });
+            }
+
+            clearScene() {
+                this.cards.forEach(c => { c.geometry.dispose(); c.material.dispose(); this.scene.remove(c); });
+                this.slots.forEach(s => { s.geometry.dispose(); s.material.dispose(); this.scene.remove(s); });
+                this.cards = [];
+                this.slots = [];
+                this.draggedCard = null;
+                this.catGroup.visible = false;
+            }
+
+            buildCat() {
+                this.catGroup = new THREE.Group();
+                const orangeMat = new THREE.MeshStandardMaterial({ color: 0xffa500 });
+                const whiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff });
+                const blackMat = new THREE.MeshStandardMaterial({ color: 0x000000 });
+
+                const head = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 32), orangeMat);
+                const earGeo = new THREE.ConeGeometry(0.3, 0.6, 16);
+                const earL = new THREE.Mesh(earGeo, orangeMat); earL.position.set(-0.6, 0.8, 0); earL.rotation.z = 0.2;
+                const earR = new THREE.Mesh(earGeo, orangeMat); earR.position.set(0.6, 0.8, 0); earR.rotation.z = -0.2;
+                const eyeGeo = new THREE.SphereGeometry(0.15, 16, 16);
+                const eyeL = new THREE.Mesh(eyeGeo, whiteMat); eyeL.position.set(-0.3, 0.2, 0.85);
+                const eyeR = new THREE.Mesh(eyeGeo, whiteMat); eyeR.position.set(0.3, 0.2, 0.85);
+                const pupilGeo = new THREE.SphereGeometry(0.08, 16, 16);
+                const pupilL = new THREE.Mesh(pupilGeo, blackMat); pupilL.position.set(-0.3, 0.2, 0.98);
+                const pupilR = new THREE.Mesh(pupilGeo, blackMat); pupilR.position.set(0.3, 0.2, 0.98);
+                const body = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.9, 1.5, 32), orangeMat);
+                body.position.set(0, -1.5, 0);
+
+                this.catGroup.add(head, earL, earR, eyeL, eyeR, pupilL, pupilR, body);
+                this.catGroup.position.set(0, -0.5, -2);
+                this.catGroup.scale.set(1.5, 1.5, 1.5);
+                this.catGroup.visible = false;
+                this.scene.add(this.catGroup);
+            }
+
+            spawnConfetti() {
+                const colors = [0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0xff00ff];
+                for(let i=0; i<100; i++) {
+                    const geo = new THREE.PlaneGeometry(0.2, 0.2);
+                    const mat = new THREE.MeshBasicMaterial({ color: colors[Math.floor(Math.random()*colors.length)], side: THREE.DoubleSide });
+                    const mesh = new THREE.Mesh(geo, mat);
+                    mesh.position.set((Math.random()-0.5)*10, 5 + Math.random()*5, (Math.random()-0.5)*5);
+                    mesh.userData = { velocity: new THREE.Vector3((Math.random()-0.5)*0.1, -0.05 - Math.random()*0.1, (Math.random()-0.5)*0.1), rotSpeed: new THREE.Vector3(Math.random()*0.2, Math.random()*0.2, Math.random()*0.2) };
+                    this.scene.add(mesh);
+                    this.particles.push(mesh);
+                }
+            }
+
+            playWinAnimation() {
+                this.spawnConfetti();
+                this.catGroup.visible = true;
+            }
+
+            handleInteraction(cursorPos, onGrab, onDrop) {
+                if (!cursorPos) return;
+                // แปลงพิกัด 2D (0-1) เป็น 3D Normalized Device Coordinates (-1 ถึง 1)
+                const mouseNDC = new THREE.Vector2((cursorPos.x * 2) - 1, -(cursorPos.y * 2) + 1);
+                this.raycaster.setFromCamera(mouseNDC, this.camera);
+
+                const isClick = cursorPos.active && !this.prevActive;
+                this.prevActive = cursorPos.active;
+
+                if (cursorPos.active) {
+                    if (!this.draggedCard) {
+                        // --- BEGIN DRAG (หยิบข้อความ) ---
+                        let targetCard = null;
+                        const intersects = this.raycaster.intersectObjects(this.cards);
+                        if (intersects.length > 0 && intersects[0].object.userData.isDraggable) {
+                            targetCard = intersects[0].object;
+                        } else {
+                            // ระบบสำรอง: ตรวจหาการชนแบบ 2D Distance ในกรณีที่การจิ้มหรือลากคลาดเคลื่อนเล็กน้อย
+                            const vec = new THREE.Vector3(mouseNDC.x, mouseNDC.y, 0.5).unproject(this.camera);
+                            const dir = vec.sub(this.camera.position).normalize();
+                            const distance = (0 - this.camera.position.z) / dir.z; 
+                            const final3DPos = this.camera.position.clone().add(dir.multiplyScalar(distance));
+                            
+                            let minDragDist = 1.5; 
+                            this.cards.forEach(c => {
+                                if (c.userData.isDraggable) {
+                                    const d2d = Math.sqrt(
+                                        Math.pow(final3DPos.x - c.position.x, 2) +
+                                        Math.pow(final3DPos.y - c.position.y, 2)
+                                    );
+                                    if (d2d < minDragDist) {
+                                        minDragDist = d2d;
+                                        targetCard = c;
+                                    }
+                                }
+                            });
+                        }
+
+                        if (targetCard) {
+                            this.draggedCard = targetCard;
+                            // Bring to front: ยกข้อความขึ้นมาให้ลอยอยู่เหนือทุกสิ่ง
+                            this.draggedCard.position.z = 2.5; 
+                            this.draggedCard.scale.set(1.15, 1.15, 1.15);
+                            
+                            // เอาการ์ดออกจากช่องทันทีที่หยิบ (ล้างข้อมูลช่องเก่า)
+                            if (this.draggedCard.userData.currentSlot) {
+                                this.draggedCard.userData.currentSlot.userData.filledCard = null;
+                                this.draggedCard.userData.currentSlot = null;
+                            }
+                            if(onGrab) onGrab();
+                        }
+                    } else {
+                        // --- DRAGGING (ระหว่างลาก) ---
+                        // คำนวณตำแหน่งให้ข้อความติดกับเมาส์/นิ้ว/มือ
+                        const vec = new THREE.Vector3(mouseNDC.x, mouseNDC.y, 0.5).unproject(this.camera);
+                        const dir = vec.sub(this.camera.position).normalize();
+                        const distance = (2.5 - this.camera.position.z) / dir.z; // ใช้ z=2.5 เพื่อให้ลอยอยู่หน้าสุด
+                        const targetPos = this.camera.position.clone().add(dir.multiplyScalar(distance));
+                        
+                        this.draggedCard.position.lerp(targetPos, 0.8); // เคลื่อนที่ตามอย่างรวดเร็ว
+                        this.draggedCard.rotation.set(0,0,0);
+
+                        // Magnetic Hover Effect (คำนวณแบบ 2D ระยะห่าง X และ Y เพื่อขจัดปัญหาความต่างของแกน Z)
+                        this.slots.filter(s => s.userData.isSlot && !s.userData.isLocked).forEach(slot => {
+                            const dist2D = Math.sqrt(
+                                Math.pow(this.draggedCard.position.x - slot.position.x, 2) +
+                                Math.pow(this.draggedCard.position.y - slot.position.y, 2)
+                            );
+                            if (dist2D < 1.5) {
+                                slot.material.color.setHex(0x93c5fd); // ดูดเข้าช่อง: เปลี่ยนสีช่องเป็นสีฟ้า
+                            } else {
+                                slot.material.color.setHex(0xffffff); 
+                            }
+                        });
+                    }
+                } else {
+                    if (this.draggedCard) {
+                        // --- END DRAG / DROP (ปล่อยข้อความ) ---
+                        this.draggedCard.scale.set(1, 1, 1);
+                        
+                        let closestSlot = null;
+                        let minDistance = 1.8; // Magnetic Snap Threshold แบบ 2D
+
+                        const validSlots = this.slots.filter(s => s.userData.isSlot && !s.userData.isLocked);
+
+                        // หา Drop Zone ที่ใกล้ที่สุดโดยอิงจากระบบพิกัด 2D Plane
+                        for (let slot of validSlots) {
+                            slot.material.color.setHex(0xffffff); // รีเซ็ตสี
+                            const dist2D = Math.sqrt(
+                                Math.pow(this.draggedCard.position.x - slot.position.x, 2) +
+                                Math.pow(this.draggedCard.position.y - slot.position.y, 2)
+                            );
+                            if (dist2D < minDistance) {
+                                minDistance = dist2D;
+                                closestSlot = slot;
+                            }
+                        }
+
+                        if (closestSlot) {
+                            // วางในช่อง (Snap to Slot)
+                            this.draggedCard.userData.targetPos = closestSlot.position.clone();
+                            this.draggedCard.userData.targetPos.z = 0.1; // วางให้แบนลงไปกับบอร์ด
+                            this.draggedCard.userData.currentSlot = closestSlot;
+                            
+                            // ถ้ามีตัวเก่าอยู่ในช่องแล้ว ให้เด้งตัวเก่ากลับจุดเริ่มต้น (Evict)
+                            if (closestSlot.userData.filledCard && closestSlot.userData.filledCard !== this.draggedCard) {
+                                const oldCard = closestSlot.userData.filledCard;
+                                oldCard.userData.targetPos = oldCard.userData.originalPos.clone();
+                                oldCard.userData.currentSlot = null;
+                            }
+                            
+                            // บันทึกว่าช่องนี้มีการ์ดนี้อยู่
+                            closestSlot.userData.filledCard = this.draggedCard;
+                        } else {
+                            // ปล่อยนอกช่อง ให้ Animated กลับตำแหน่งเดิม
+                            this.draggedCard.userData.targetPos = this.draggedCard.userData.originalPos.clone();
+                            this.draggedCard.userData.currentSlot = null;
+                        }
+
+                        this.draggedCard = null;
+                        if(onDrop) onDrop(); 
+                    }
+                }
+            }
+
+            checkAnswers() {
+                const activeSlots = this.slots.filter(s => s.userData.isSlot);
+                let correctCount = 0;
+                let isFull = true;
+                let results = [];
+
+                activeSlots.forEach(slot => {
+                    if (!slot.userData.filledCard) {
+                        isFull = false;
+                        results.push({ slot, isCorrect: false, card: null });
+                    } else {
+                        const isCorrect = slot.userData.isLocked || (slot.userData.filledCard.userData.value === slot.userData.expectedVal);
+                        if (isCorrect) correctCount++;
+                        results.push({ slot, isCorrect, card: slot.userData.filledCard });
+                    }
+                });
+
+                return { isFull, correctCount, total: activeSlots.length, results };
+            }
+
+            showSlotResults(results) {
+                results.forEach(res => {
+                    if (res.isCorrect) {
+                        // ช่องที่ถูกต้อง เปลี่ยนสีเขียวและมีเครื่องหมายติ๊กถูก ล็อคการ์ดไม่ให้ขยับ
+                        res.slot.material.color.setHex(0x4ade80); 
+                        const newTex = this.createCardTexture(`✔️ ${res.slot.userData.expectedVal}`, '#22c55e', true);
+                        res.slot.material.map = newTex;
+                        res.slot.userData.isLocked = true; // ล็อคช่องนี้ไว้ไม่ให้การ์ดอื่นมาทับหรือขยับได้อีก
+                        if(res.card) {
+                            res.card.userData.isDraggable = false; // ล็อคการ์ดไม่ให้ลากได้อีก
+                            res.card.userData.isLocked = true;
+                        }
+                    } else {
+                        if (res.card) {
+                            // ช่องที่ผิด กระพริบสีแดง 
+                            res.slot.material.color.setHex(0xef4444); 
+                            setTimeout(() => {
+                                if (res.slot && !res.slot.userData.isLocked) res.slot.material.color.setHex(0xffffff);
+                            }, 1000);
+                            
+                            // เด้งการ์ดที่ผิดกลับไปยังตำแหน่งเริ่มต้นด้านล่าง
+                            res.card.userData.targetPos = res.card.userData.originalPos.clone();
+                            res.card.userData.targetPos.z = 0; // คืนระดับแกน Z ปกติ
+                            res.card.userData.currentSlot = null;
+                            res.slot.userData.filledCard = null;
+                        }
+                    }
+                });
+            }
+
+            onResize() {
+                this.camera.aspect = window.innerWidth / window.innerHeight;
+                this.camera.updateProjectionMatrix();
+                this.renderer.setSize(window.innerWidth, window.innerHeight);
+            }
+
+            animate() {
+                requestAnimationFrame(() => this.animate());
+                const time = Date.now() * 0.001;
+                
+                this.cards.forEach((c, idx) => {
+                    if (c !== this.draggedCard) {
+                        // ถ้าไม่ได้ถูกจับอยู่ ให้วิ่งเข้าหา targetPos (เช่น ตอนเด้งกลับ หรือ Snap เข้าช่อง)
+                        if (c.userData.targetPos) {
+                            c.position.lerp(c.userData.targetPos, 0.15); // ค่อยๆ เลื่อนกลับ ไม่ทะลุ
+                        }
+                        // เอฟเฟกต์ลอยตัวเบาๆ เฉพาะการ์ดที่อยู่ที่จุดเริ่มต้น (ไม่ได้ลงช่อง)
+                        if (!c.userData.currentSlot && c.position.distanceTo(c.userData.originalPos) < 0.1) {
+                            c.position.y = c.userData.originalPos.y + Math.sin(time * 2 + idx) * 0.05;
+                        }
+                    }
+                });
+
+                if (this.catGroup.visible) {
+                    this.catGroup.position.y = -0.5 + Math.abs(Math.sin(time * 8)) * 0.5;
+                    this.catGroup.rotation.y = Math.sin(time * 4) * 0.5; 
+                }
+
+                for (let i = this.particles.length - 1; i >= 0; i--) {
+                    let p = this.particles[i];
+                    p.position.add(p.userData.velocity);
+                    p.rotation.x += p.userData.rotSpeed.x;
+                    p.rotation.y += p.userData.rotSpeed.y;
+                    if (p.position.y < -5) {
+                        this.scene.remove(p);
+                        p.geometry.dispose(); p.material.dispose();
+                        this.particles.splice(i, 1);
+                    }
+                }
+                this.renderer.render(this.scene, this.camera);
+            }
+        }
+
+        class GameController {
+            constructor() {
+                this.audio = new AudioManager();
+                this.ui = new UIManager(this.audio);
+                this.db = new QuestionDatabase();
+                this.ar = new ARScene(document.getElementById('ar-canvas'));
+                this.tracker = new HandTracker(document.getElementById('webcam-video'));
+                
+                this.totalScore = 0;
+                this.isEvaluating = false;
+                this.gameActive = false;
+                
+                this.questionQueue = [];
+                this.currentQIndex = 0;
+                this.totalQs = 10;
+                this.currentQ = null;
+                
+                this.stats = { correct: 0, wrong: 0 };
+                this.selectedDifficulty = 'medium';
+
+                this.virtualCursor = { x: 0.5, y: 0.5, active: false, fingers: 0 };
+                this.setupPointerEvents();
+
+                // ปรับปุ่มตรวจคำตอบ จะปรากฏขึ้นเมื่อครบ 4 ช่องเท่านั้น
+                document.getElementById('confirm-btn').addEventListener('click', () => {
+                    document.getElementById('confirm-btn').classList.add('hidden');
+                    this.evaluateAnswers();
+                });
+            }
+
+            setupPointerEvents() {
+                // โค้ดชุดนี้แปลงทั้ง Mouse และ Touch ให้เป็นพิกัด 0-1 รูปแบบเดียวกับที่ Hand Tracking ส่งมา
+                const handlePointer = (e, active) => {
+                    if (!this.gameActive || this.isEvaluating) return;
+                    if (e.target.closest('.interactive') || e.target.tagName === 'BUTTON') return;
+                    
+                    let clientX = e.clientX;
+                    let clientY = e.clientY;
+                    
+                    if (e.touches && e.touches.length > 0) {
+                        clientX = e.touches[0].clientX;
+                        clientY = e.touches[0].clientY;
+                    }
+                    
+                    this.virtualCursor.x = clientX / window.innerWidth;
+                    this.virtualCursor.y = clientY / window.innerHeight;
+                    this.virtualCursor.active = active;
+                    
+                    this.onCursorUpdate(this.virtualCursor);
+                };
+
+                window.addEventListener('mousedown', (e) => handlePointer(e, true));
+                window.addEventListener('mousemove', (e) => { if(this.virtualCursor.active) handlePointer(e, true); else handlePointer(e, false); });
+                window.addEventListener('mouseup', (e) => handlePointer(e, false));
+                
+                window.addEventListener('touchstart', (e) => handlePointer(e, true), {passive: false});
+                window.addEventListener('touchmove', (e) => { if(this.virtualCursor.active) handlePointer(e, true); }, {passive: false});
+                window.addEventListener('touchend', (e) => handlePointer(e, false));
+            }
+
+            async init() {
+                try {
+                    await this.tracker.init();
+                    this.ui.initMenu((mode, tLimit, diff) => this.startGame(mode, tLimit, diff));
+                } catch (e) {
+                    console.error(e);
+                    document.getElementById('loading-text').innerText = "ข้อผิดพลาด: กรุณาอนุญาตการใช้งานกล้อง";
+                }
+            }
+
+            async startGame(controlMode, timeLimit, diff) {
+                await this.audio.init(); 
+                this.tracker.setMode(controlMode);
+                this.selectedDifficulty = diff;
+                
+                this.totalScore = 0;
+                this.stats = { correct: 0, wrong: 0 };
+                this.gameActive = true;
+                
+                this.questionQueue = this.db.getRandomQuestions(this.totalQs);
+                this.currentQIndex = 0;
+
+                this.tracker.onHandUpdate = (pos) => this.onCursorUpdate(pos);
+
+                this.ui.startGlobalTimer(timeLimit, () => this.endGame(true));
+                this.nextRound();
+            }
+
+            onCursorUpdate(pos) {
+                if(this.isEvaluating || !this.gameActive) return;
+
+                // ส่งค่าพิกัดและการกระทำไปยังฉาก 3D เสมอ เพื่อประมวลผลทั้งการหยิบ ลาก และปล่อยอย่างต่อเนื่อง
+                this.ar.handleInteraction(pos, 
+                    () => this.audio.playGrab(),
+                    () => { this.audio.playDrop(); this.checkIfReadyToConfirm(); }
+                );
+            }
+
+            endGame(isTimeOut = false) {
+                this.gameActive = false;
+                this.isEvaluating = true;
+                this.ar.clearScene();
+                if(isTimeOut) this.audio.playLose(); 
+                else this.audio.playWin();
+
+                const timeUsed = this.ui.timeLimit - this.ui.globalTimeLeft;
+
+                this.ui.showGameOver({
+                    timeOut: isTimeOut,
+                    score: this.totalScore,
+                    correct: this.stats.correct,
+                    wrong: this.stats.wrong,
+                    timeUsed: timeUsed,
+                    diff: this.selectedDifficulty
+                });
+            }
+
+            nextRound() {
+                if (!this.gameActive) return;
+                
+                if (this.currentQIndex >= this.totalQs) {
+                    this.ui.stopTimer();
+                    this.endGame(false);
+                    return;
+                }
+
+                this.isEvaluating = false;
+                document.getElementById('confirm-btn').classList.add('hidden');
+                
+                this.currentQ = this.questionQueue[this.currentQIndex];
+                this.currentQIndex++;
+                
+                this.ui.updateHUD(this.totalScore, this.currentQIndex, this.totalQs, this.currentQ.question, this.currentQ.type, this.selectedDifficulty);
+                
+                document.getElementById('hint-text').innerText = "ลากการ์ดคำตอบด้านล่าง ไปวางในช่องให้ครบ 4 ช่อง";
+                
+                this.ar.setupLevel(this.currentQ);
+            }
+
+            checkIfReadyToConfirm() {
+                // เช็คว่าลงครบทุกช่องหรือยัง ถ้าครบเปิดปุ่มตรวจคำตอบ ห้ามตรวจระหว่างลาก
+                const state = this.ar.checkAnswers();
+                if (state.isFull) {
+                    document.getElementById('confirm-btn').classList.remove('hidden');
+                } else {
+                    document.getElementById('confirm-btn').classList.add('hidden');
+                }
+            }
+
+            evaluateAnswers() {
+                if (this.isEvaluating || !this.gameActive) return;
+
+                const state = this.ar.checkAnswers();
+
+                if (state.correctCount === state.total) {
+                    // ตอบถูกทั้งหมด: เล่นเสียงติ๊ง
+                    this.isEvaluating = true;
+                    this.ar.showSlotResults(state.results);
+                    this.processResult(10, true);
+                } else {
+                    // ตอบผิดบางช่อง: หักคะแนน เด้งการ์ดที่ผิดกลับ (การ์ดที่ถูกจะค้างไว้)
+                    this.ar.showSlotResults(state.results);
+                    this.totalScore = Math.max(0, this.totalScore - 3); 
+                    this.stats.wrong++;
+                    
+                    // เล่นเสียงแจ้งเตือนเตือนและสั่นหน้าจอ
+                    this.ui.triggerPenalty("❌ บางช่องยังไม่ถูกต้อง! ลองใหม่ (-3)");
+                    this.ui.updateHUD(this.totalScore, this.currentQIndex, this.totalQs, "มีข้อผิดพลาด จัดเรียงใหม่...", this.currentQ.type, this.selectedDifficulty);
+                    
+                    document.getElementById('confirm-btn').classList.add('hidden');
+                }
+            }
+
+            processResult(roundScore, isPerfect) {
+                if (isPerfect) {
+                    this.totalScore += roundScore;
+                    this.stats.correct++;
+                    
+                    this.ui.updateHUD(this.totalScore, this.currentQIndex, this.totalQs, "🎉 ถูกต้อง!", this.currentQ.type, this.selectedDifficulty);
+                    this.audio.playWin(); // เสียง "ติ๊ง" สำหรับคำตอบที่ถูกต้อง
+                    setTimeout(() => this.audio.playMeow(), 500);
+                    
+                    this.ar.playWinAnimation();
+                    this.ui.showMessage(`🎉 เยี่ยมมาก! +${roundScore}`, "#4ade80", 2500);
+                    
+                    setTimeout(() => { if(this.gameActive) this.nextRound(); }, 3500);
+                }
+            }
+        }
+
+        window.addEventListener('DOMContentLoaded', () => {
+            const game = new GameController();
+            game.init();
+        });
+    </script>
+</body>
+</html>
